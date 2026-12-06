@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inerplat/idleloom/internal/native/podnode"
 	nativewirekube "github.com/inerplat/idleloom/internal/native/wirekube"
 )
 
@@ -38,6 +39,7 @@ type Config struct {
 	AgentKubeconfig            string
 	LinkKubeconfig             string
 	ProjectionKubeconfig       string
+	NodeKubeconfig             string
 	PublicBinary               []byte
 	KubeletClientCommonNames   string
 	KubeletClientOrganizations string
@@ -146,6 +148,23 @@ func Install(ctx context.Context, config Config) (result Receipt, err error) {
 			},
 			environment: userEnvironment,
 			stdout:      filepath.Join(logsDirectory, "projection.log"), stderr: filepath.Join(logsDirectory, "projection.log"),
+		})
+	}
+
+	// A node kubeconfig means the host also registers as a schedulable Node
+	// and runs the Pods bound to it as host processes.
+	if config.NodeKubeconfig != "" {
+		services = append(services, service{
+			label: "io.idleloom.node." + hostSuffix, program: serviceBinary,
+			arguments: []string{
+				"internal", "node", "--kubeconfig", config.NodeKubeconfig, "--host-id", config.HostID,
+				"--root", filepath.Join(config.RuntimeRoot, "node"), "--cache-dir", filepath.Join(config.RuntimeRoot, "cache"),
+				"--state-dir", config.StateDirectory,
+				"--kubelet-client-cn", config.KubeletClientCommonNames,
+				"--kubelet-client-organization", config.KubeletClientOrganizations,
+			},
+			environment: userEnvironment, processType: "Standard",
+			stdout: filepath.Join(logsDirectory, "node.log"), stderr: filepath.Join(logsDirectory, "node.log"),
 		})
 	}
 
@@ -323,6 +342,14 @@ func Remove(ctx context.Context, stateDirectory string) error {
 	errs = append(errs, removeRoot(ctx, stateDirectory, receipt))
 	if err := errors.Join(errs...); err != nil {
 		return err
+	}
+	// Pod processes run in their own process groups so they survive a node
+	// agent restart. With the agent gone for good, nothing else would stop
+	// them, and they would keep the host's memory and ports.
+	if receipt.RuntimeRoot != "" {
+		if err := podnode.StopAll(filepath.Join(receipt.RuntimeRoot, "node")); err != nil {
+			return err
+		}
 	}
 	if err := removeRuntimeRoot(stateDirectory, receipt); err != nil {
 		return err
@@ -758,6 +785,7 @@ func validUserServiceLabel(label, hostSuffix string) bool {
 		"io.idleloom.controller.",
 		"io.idleloom.agent.",
 		"io.idleloom.projection.",
+		"io.idleloom.node.",
 	} {
 		if label == prefix+hostSuffix {
 			return true

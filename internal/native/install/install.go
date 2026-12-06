@@ -29,6 +29,13 @@ func ApplyProjection(ctx context.Context, client dynamic.Interface, forceConflic
 	return applyNames(ctx, client, []string{"projection/rbac.yaml", "projection/admission.yaml"}, forceConflicts)
 }
 
+// ApplyPodNode installs what Pods need to target a Native pod node: the
+// RuntimeClass that places them, and the policy that rejects the ones the
+// node could not run.
+func ApplyPodNode(ctx context.Context, client dynamic.Interface, forceConflicts bool) error {
+	return applyNames(ctx, client, []string{"podnode/runtimeclass.yaml", "podnode/admission.yaml"}, forceConflicts)
+}
+
 func applyNames(ctx context.Context, client dynamic.Interface, names []string, forceConflicts bool) error {
 	for _, name := range names {
 		data, err := nativemanifests.Files.ReadFile(name)
@@ -120,6 +127,8 @@ func resourceFor(apiVersion, kind string) (schema.GroupVersionResource, bool, er
 		return schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}, true, nil
 	case "rbac.authorization.k8s.io/v1/RoleBinding":
 		return schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}, true, nil
+	case "node.k8s.io/v1/RuntimeClass":
+		return schema.GroupVersionResource{Group: "node.k8s.io", Version: "v1", Resource: "runtimeclasses"}, false, nil
 	case "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy":
 		return schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}, false, nil
 	case "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicyBinding":

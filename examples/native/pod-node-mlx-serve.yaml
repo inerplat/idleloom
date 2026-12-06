@@ -1,0 +1,63 @@
+# Serves an MLX model from a Native pod node with mlx_lm.server.
+#
+# The Mac needs `hf` (huggingface_hub) and `mlx_lm.server` (mlx-lm) on the
+# container PATH; extend PATH in env if they live in a virtualenv.
+#
+# The model is downloaded once into the node-wide cache and reused by every
+# later Pod. Changing the model, the context, or a server flag is an edit to
+# this manifest followed by a rollout.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lfm2-mlx
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: lfm2-mlx }
+  strategy: { type: Recreate }
+  template:
+    metadata:
+      labels: { app: lfm2-mlx }
+    spec:
+      runtimeClassName: idleloom-native
+      hostNetwork: true
+      automountServiceAccountToken: false
+      initContainers:
+        - name: fetch
+          image: host
+          command:
+            - hf
+            - download
+            - LiquidAI/LFM2.5-24B-A2B-MLX-4bit
+            - --revision
+            - 667408d494bde191c2cb9dd4f4549827816b9275
+            - --local-dir
+            - $(IDLELOOM_CACHE)/models/lfm2-5-24b-a2b-mlx
+      containers:
+        - name: server
+          image: host
+          command: [mlx_lm.server]
+          args:
+            - --model
+            - $(IDLELOOM_CACHE)/models/lfm2-5-24b-a2b-mlx
+            - --host
+            - $(POD_IP)
+            - --port
+            - "8000"
+          ports: [{ containerPort: 8000 }]
+          resources:
+            requests: { memory: 18Gi }
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lfm2-mlx
+spec:
+  selector: { app: lfm2-mlx }
+  ports: [{ port: 8000, targetPort: 8000 }]

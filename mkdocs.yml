@@ -61,6 +61,7 @@ nav:
       - Ollama: guides/native-ollama.md
       - llama.cpp Metal: guides/native-llama-cpp.md
       - Native Serving: guides/native-serving.md
+      - Native Pods: guides/native-pods.md
       - Worker Storage: guides/worker-storage.md
       - Worker Vulkan: guides/worker-vulkan.md
   - Operations:
