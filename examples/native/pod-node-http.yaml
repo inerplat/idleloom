@@ -1,0 +1,61 @@
+# A Deployment that runs on a Native pod node (idlectl join HOST --pod-node).
+# The container is a host process: image must be "host", and the port needs a
+# hostPort because every Pod on the node shares the host's mesh address.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hello-native
+data:
+  index.html: |
+    hello from a macOS host process
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-native
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: hello-native }
+  # Two replicas cannot hold the same hostPort on one node, so the old Pod
+  # has to go before its replacement can be scheduled.
+  strategy: { type: Recreate }
+  template:
+    metadata:
+      labels: { app: hello-native }
+    spec:
+      nodeSelector: { idleloom.io/runtime: native }
+      tolerations: [{ key: idleloom.io/native, operator: Exists }]
+      automountServiceAccountToken: false
+      initContainers:
+        - name: site
+          image: host
+          # /content is $POD_WORKDIR/content: mounts are links under the
+          # Pod work directory, which is where the process starts.
+          command: [sh, -c, "mkdir -p site && cp content/index.html site/"]
+          volumeMounts: [{ name: content, mountPath: /content }]
+      containers:
+        - name: web
+          image: host
+          command: [python3, -m, http.server]
+          args: ["8080", --bind, $(POD_IP), --directory, site]
+          ports: [{ containerPort: 8080, hostPort: 8080 }]
+          resources:
+            requests: { memory: 64Mi }
+          startupProbe:
+            httpGet: { path: /, port: 8080 }
+            periodSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /, port: 8080 }
+      volumes:
+        - name: content
+          configMap: { name: hello-native }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello-native
+spec:
+  selector: { app: hello-native }
+  ports: [{ port: 8080, targetPort: 8080 }]
