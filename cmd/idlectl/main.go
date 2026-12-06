@@ -246,6 +246,8 @@ func runInternalBinary(ctx context.Context, binary string, args []string) (bool,
 		return true, runLink(ctx, args)
 	case "idleloom-projection":
 		return true, runProjection(ctx, args)
+	case "idleloom-node":
+		return true, runNode(ctx, args)
 	default:
 		return false, nil
 	}
@@ -267,6 +269,8 @@ func runInternalCommand(ctx context.Context, args []string) (bool, error) {
 		return true, runLink(ctx, args[2:])
 	case "projection":
 		return true, runProjection(ctx, args[2:])
+	case "node":
+		return true, runNode(ctx, args[2:])
 	case "maintain":
 		return true, runMaintain(ctx, args[2:])
 	default:
@@ -299,6 +303,7 @@ func runJoin(ctx context.Context, args []string) error {
 	installDependencies := flags.Bool("install-dependencies", false, "install missing cluster dependencies in non-interactive mode")
 	shellAccess := flags.String("shell-access", "sandboxed", "maximum remote shell access: disabled, sandboxed, or host")
 	projectionEnabled := flags.Bool("projection", true, "publish ephemeral Kubernetes Nodes and Pods with logs support")
+	podNode := flags.Bool("pod-node", false, "also register this Mac as a schedulable Node that runs Pods as host processes (experimental; requires --link wirekube)")
 	kubeletClientCNs := flags.String("kubelet-client-cn", "kube-apiserver-kubelet-client", "comma-separated kubelet client certificate common names")
 	kubeletClientOrganizations := flags.String("kubelet-client-organization", "system:masters", "comma-separated kubelet client certificate organizations")
 	if err := flags.Parse(args); err != nil {
@@ -310,6 +315,9 @@ func runJoin(ctx context.Context, args []string) error {
 	hostID := enroll.NormalizeHostID(flags.Args()[0])
 	if hostID == "" {
 		return fmt.Errorf("the host ID must contain a letter or digit")
+	}
+	if *podNode && *link != nativewirekube.ConnectivityWireKube {
+		return usagef("--pod-node requires --link wirekube: pods and Services reach the node over the mesh address")
 	}
 	if installed, err := serviceinstall.HasReceipt(*stateDirectory); err != nil {
 		return err
@@ -347,7 +355,7 @@ func runJoin(ctx context.Context, args []string) error {
 	if *link == nativewirekube.ConnectivityWireKube {
 		if err := ensureWireKubeForJoin(ctx, wireKubeJoinConfig{
 			Dynamic: dynamicClient, Kubeconfig: *kubeconfig, Context: *kubeContext,
-			HostID: hostID, ShellAccess: resolvedShellAccess, Projection: *projectionEnabled,
+			HostID: hostID, ShellAccess: resolvedShellAccess, Projection: *projectionEnabled, PodNode: *podNode,
 			Yes: *yes, InstallDependencies: *installDependencies,
 			Interactive: term.IsTerminal(int(os.Stdin.Fd())), Input: os.Stdin, Output: os.Stderr,
 		}); err != nil {
@@ -391,9 +399,19 @@ func runJoin(ctx context.Context, args []string) error {
 			return errors.Join(fmt.Errorf("create projection credential: %w", err), rollbackErr)
 		}
 	}
+	nodeKubeconfig := ""
+	if *podNode {
+		_, _ = fmt.Fprintln(os.Stderr, "requesting the kubelet identity for node", enroll.NodeName(hostID))
+		nodeKubeconfig = filepath.Join(*stateDirectory, "node.kubeconfig")
+		if _, err := enroll.WriteNodeKubeconfig(ctx, credentialConfig, clientset, hostID, nodeKubeconfig); err != nil {
+			rollbackErr := rollbackJoin(context.Background(), dynamicClient, clientset, *stateDirectory, result.Namespace)
+			return errors.Join(fmt.Errorf("create node credential: %w", err), rollbackErr)
+		}
+	}
 	if _, err := serviceinstall.Install(ctx, serviceinstall.Config{
 		HostID: hostID, StateDirectory: *stateDirectory, RuntimeRoot: *runtimeRoot,
-		Namespace: result.Namespace, AgentID: result.AgentID, LinkMode: result.Connectivity,
+		NodeKubeconfig: nodeKubeconfig,
+		Namespace:      result.Namespace, AgentID: result.AgentID, LinkMode: result.Connectivity,
 		ControllerKubeconfig: result.ControllerKubeconfig, AgentKubeconfig: result.AgentKubeconfig,
 		LinkKubeconfig: result.LinkKubeconfig, ProjectionKubeconfig: projectionKubeconfig, PublicBinary: publicBinary,
 		KubeletClientCommonNames: *kubeletClientCNs, KubeletClientOrganizations: *kubeletClientOrganizations,
@@ -415,6 +433,9 @@ func runJoin(ctx context.Context, args []string) error {
 	fmt.Printf("link: %s\n", result.Connectivity)
 	fmt.Printf("shell access: %s\n", result.ShellAccess)
 	fmt.Printf("credentials expire: %s\n", result.ExpiresAt.Format(time.RFC3339))
+	if *podNode {
+		fmt.Printf("pod node: %s (kubectl get node %s)\n", enroll.NodeName(hostID), enroll.NodeName(hostID))
+	}
 	fmt.Printf("status: idlectl get host/%s\n", hostID)
 	return nil
 }
@@ -426,6 +447,7 @@ type wireKubeJoinConfig struct {
 	HostID              string
 	ShellAccess         string
 	Projection          bool
+	PodNode             bool
 	Yes                 bool
 	InstallDependencies bool
 	Interactive         bool
@@ -499,6 +521,9 @@ func writeWireKubeJoinPlan(out io.Writer, config wireKubeJoinConfig, plan wireku
 	_, _ = fmt.Fprintf(out, "  Host:          %s\n", config.HostID)
 	_, _ = fmt.Fprintf(out, "  Shell access:  %s\n", config.ShellAccess)
 	_, _ = fmt.Fprintf(out, "  Projection:    %t\n", config.Projection)
+	if config.PodNode {
+		_, _ = fmt.Fprintf(out, "  Pod node:      %s (schedulable; runs pods as processes on this Mac)\n", enroll.NodeName(config.HostID))
+	}
 	_, _ = fmt.Fprintf(out, "  Cluster:       %s\n", plan.Context)
 	_, _ = fmt.Fprintf(out, "  Kubernetes:    %s\n", plan.Detection.KubernetesVersion)
 	_, _ = fmt.Fprintf(out, "  CNI:           %s\n", plan.Detection.CNI)
@@ -1531,6 +1556,14 @@ func deleteHost(ctx context.Context, kubeconfig, kubeContext, stateDirectory, re
 	if err := ensureHostUnused(ctx, dynamicClient, namespace); err != nil {
 		return err
 	}
+	// Only an enrollment made with --pod-node owns a Node object.
+	podNode := false
+	if _, err := os.Stat(filepath.Join(stateDirectory, "node.kubeconfig")); err == nil {
+		podNode = true
+		if err := ensurePodNodeDrained(ctx, clientset, stateHostID); err != nil {
+			return err
+		}
+	}
 	if err := serviceinstall.Remove(ctx, stateDirectory); err != nil {
 		return fmt.Errorf("remove native services: %w", err)
 	}
@@ -1552,6 +1585,11 @@ func deleteHost(ctx context.Context, kubeconfig, kubeContext, stateDirectory, re
 	hasWireKubeState, err := nativewirekube.HasState(stateDirectory)
 	if err != nil {
 		return err
+	}
+	if podNode {
+		if err := deletePodNode(ctx, clientset, stateHostID); err != nil {
+			return err
+		}
 	}
 	if hasWireKubeState {
 		if err := nativewirekube.Revoke(ctx, nativewirekube.RevokeConfig{

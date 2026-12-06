@@ -269,7 +269,7 @@ func Run(ctx context.Context, config Config) (Result, error) {
 		requester := func(ctx context.Context, request []byte) ([]byte, error) {
 			return requestKubeletServingCertificate(ctx, config.Kubernetes, hostID, request)
 		}
-		if _, err := kubeletbridge.EnsureServingIdentity(ctx, stateDirectory, wireKubeState.AssignedMeshIP, "idleloom-"+hostID, time.Now().UTC(), requester); err != nil {
+		if _, err := kubeletbridge.EnsureServingIdentity(ctx, stateDirectory, wireKubeState.AssignedMeshIP, NodeName(hostID), time.Now().UTC(), requester); err != nil {
 			return Result{}, fmt.Errorf("prepare Kubernetes-signed kubelet logs bridge identity: %w", err)
 		}
 	}
@@ -320,20 +320,26 @@ func kubernetesClientCA(ctx context.Context, client kubernetes.Interface) ([]byt
 
 func requestKubeletServingCertificate(ctx context.Context, client kubernetes.Interface, hostID string, request []byte) ([]byte, error) {
 	expiration := int32((30 * 24 * time.Hour) / time.Second)
+	return requestCertificate(ctx, client, hostID, "kubelet serving", certificatesv1.CertificateSigningRequestSpec{
+		Request: request, SignerName: certificatesv1.KubeletServingSignerName,
+		ExpirationSeconds: &expiration,
+		Usages: []certificatesv1.KeyUsage{
+			certificatesv1.UsageDigitalSignature,
+			certificatesv1.UsageKeyEncipherment,
+			certificatesv1.UsageServerAuth,
+		},
+	})
+}
+
+// requestCertificate submits a CSR, approves it as the enrolling operator,
+// and returns the signed certificate. kind names it in errors.
+func requestCertificate(ctx context.Context, client kubernetes.Interface, hostID, kind string, spec certificatesv1.CertificateSigningRequestSpec) ([]byte, error) {
 	csr, err := client.CertificatesV1().CertificateSigningRequests().Create(ctx, &certificatesv1.CertificateSigningRequest{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "idleloom-" + hostID + "-", Labels: map[string]string{"app.kubernetes.io/managed-by": managedBy}},
-		Spec: certificatesv1.CertificateSigningRequestSpec{
-			Request: request, SignerName: certificatesv1.KubeletServingSignerName,
-			ExpirationSeconds: &expiration,
-			Usages: []certificatesv1.KeyUsage{
-				certificatesv1.UsageDigitalSignature,
-				certificatesv1.UsageKeyEncipherment,
-				certificatesv1.UsageServerAuth,
-			},
-		},
+		Spec:       spec,
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("create kubelet serving CSR: %w", err)
+		return nil, fmt.Errorf("create %s CSR: %w", kind, err)
 	}
 	defer func() {
 		_ = client.CertificatesV1().CertificateSigningRequests().Delete(context.Background(), csr.Name, metav1.DeleteOptions{})
@@ -345,7 +351,7 @@ func requestKubeletServingCertificate(ctx context.Context, client kubernetes.Int
 		LastUpdateTime: metav1.Now(), LastTransitionTime: metav1.Now(),
 	})
 	if _, err := client.CertificatesV1().CertificateSigningRequests().UpdateApproval(ctx, approved.Name, approved, metav1.UpdateOptions{}); err != nil {
-		return nil, fmt.Errorf("approve kubelet serving CSR: %w", err)
+		return nil, fmt.Errorf("approve %s CSR: %w", kind, err)
 	}
 	var certificate []byte
 	err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
@@ -355,7 +361,7 @@ func requestKubeletServingCertificate(ctx context.Context, client kubernetes.Int
 		}
 		for _, condition := range current.Status.Conditions {
 			if condition.Type == certificatesv1.CertificateDenied || condition.Type == certificatesv1.CertificateFailed {
-				return false, fmt.Errorf("kubelet serving CSR was %s: %s", condition.Type, condition.Message)
+				return false, fmt.Errorf("%s CSR was %s: %s", kind, condition.Type, condition.Message)
 			}
 		}
 		if len(current.Status.Certificate) == 0 {
@@ -365,7 +371,7 @@ func requestKubeletServingCertificate(ctx context.Context, client kubernetes.Int
 		return true, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("wait for kubelet serving certificate: %w", err)
+		return nil, fmt.Errorf("wait for %s certificate: %w", kind, err)
 	}
 	return certificate, nil
 }
