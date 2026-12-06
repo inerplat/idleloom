@@ -16,6 +16,12 @@ func SetGroup(command *exec.Cmd) {
 	setGroup(command)
 }
 
+// Terminate asks the process group led by pid to exit. A group that has
+// already exited is not an error.
+func Terminate(pid int) error {
+	return terminateGroup(pid)
+}
+
 // Kill force-terminates the process group led by pid. A group that has
 // already exited is not an error.
 func Kill(pid int) error {

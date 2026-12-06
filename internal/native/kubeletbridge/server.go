@@ -32,6 +32,10 @@ type ServerConfig struct {
 	Logs                       *LogBuffer
 	ResolveTarget              func() (Target, bool)
 	ReadHeaderLimit            time.Duration
+	// Handler, when set, serves the whole kubelet API in place of the
+	// built-in logs endpoint. It sits behind the same client certificate
+	// check, and Logs and ResolveTarget are then not used.
+	Handler http.Handler
 }
 
 type Server struct {
@@ -43,8 +47,11 @@ func NewServer(config ServerConfig) (*Server, error) {
 	if config.ListenAddress == "" {
 		config.ListenAddress = "0.0.0.0:10250"
 	}
-	if config.Identity.CertificateFile == "" || config.Identity.PrivateKeyFile == "" || len(config.ClientCA) == 0 || config.Logs == nil || config.ResolveTarget == nil {
-		return nil, fmt.Errorf("kubelet bridge identity, client CA, log buffer, and target resolver are required")
+	if config.Identity.CertificateFile == "" || config.Identity.PrivateKeyFile == "" || len(config.ClientCA) == 0 {
+		return nil, fmt.Errorf("kubelet bridge identity and client CA are required")
+	}
+	if config.Handler == nil && (config.Logs == nil || config.ResolveTarget == nil) {
+		return nil, fmt.Errorf("kubelet bridge log buffer and target resolver are required")
 	}
 	if len(config.AllowedClientCommonNames) == 0 && len(config.AllowedClientOrganizations) == 0 {
 		config.AllowedClientCommonNames = []string{"kube-apiserver-kubelet-client"}
@@ -72,9 +79,17 @@ func (server *Server) Run(ctx context.Context) error {
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", server.authorize(server.handleHealth))
-	mux.HandleFunc("/containerLogs/", server.authorize(server.handleLogs))
-	for _, path := range []string{"/exec/", "/attach/", "/portForward/"} {
-		mux.HandleFunc(path, server.authorize(server.handleUnsupportedStreaming))
+	// Exec and port-forward sessions are long-lived streams on a hijacked
+	// connection, which a request read deadline would cut short.
+	readTimeout := 30 * time.Second
+	if server.config.Handler != nil {
+		mux.HandleFunc("/", server.authorize(server.config.Handler.ServeHTTP))
+		readTimeout = 0
+	} else {
+		mux.HandleFunc("/containerLogs/", server.authorize(server.handleLogs))
+		for _, path := range []string{"/exec/", "/attach/", "/portForward/"} {
+			mux.HandleFunc(path, server.authorize(server.handleUnsupportedStreaming))
+		}
 	}
 	readHeaderTimeout := server.config.ReadHeaderLimit
 	if readHeaderTimeout <= 0 {
@@ -82,7 +97,7 @@ func (server *Server) Run(ctx context.Context) error {
 	}
 	server.server = &http.Server{
 		Handler: mux, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout: 30 * time.Second, WriteTimeout: 0, IdleTimeout: 30 * time.Second,
+		ReadTimeout: readTimeout, WriteTimeout: 0, IdleTimeout: 30 * time.Second,
 	}
 	errors := make(chan error, 1)
 	go func() {

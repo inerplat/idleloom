@@ -14,6 +14,10 @@ func setGroup(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 }
 
+func terminateGroup(pid int) error {
+	return fmt.Errorf("process group termination is not supported on Windows (pid %d)", pid)
+}
+
 func killGroup(pid int) error {
 	return fmt.Errorf("process group termination is not supported on Windows (pid %d)", pid)
 }
