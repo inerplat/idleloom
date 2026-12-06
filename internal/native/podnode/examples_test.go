@@ -40,15 +40,11 @@ func TestPublishedExamplesAreSupported(t *testing.T) {
 			if err := validatePod(&corev1.Pod{Spec: template.Spec}); err != nil {
 				t.Errorf("%s: %v", path, err)
 			}
-			if template.Spec.NodeSelector[LabelRuntime] != LabelRuntimeValue {
-				t.Errorf("%s: the example must select Native nodes", path)
-			}
-			tolerated := false
-			for _, toleration := range template.Spec.Tolerations {
-				tolerated = tolerated || toleration.Key == TaintNative
-			}
-			if !tolerated {
-				t.Errorf("%s: the example must tolerate the Native taint", path)
+			// The RuntimeClass places the Pod, so an example that also
+			// spelled out the selector and toleration would teach the
+			// wrong habit.
+			if len(template.Spec.NodeSelector) != 0 || len(template.Spec.Tolerations) != 0 {
+				t.Errorf("%s: the RuntimeClass places the Pod; drop nodeSelector and tolerations", path)
 			}
 		}
 		if deployments == 0 {

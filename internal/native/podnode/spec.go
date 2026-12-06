@@ -18,6 +18,16 @@ func validatePod(pod *corev1.Pod) error {
 	if len(pod.Spec.Containers) == 0 {
 		return fmt.Errorf("the pod has no containers")
 	}
+	if pod.Spec.RuntimeClassName == nil || *pod.Spec.RuntimeClassName != RuntimeClassName {
+		return fmt.Errorf("the pod does not set runtimeClassName: %s, so it was not written for a Native node, which runs host processes rather than containers", RuntimeClassName)
+	}
+	// There is no network namespace on the host, so the Pod is in the
+	// host's network whatever it says. Requiring it to say so is what makes
+	// the API server fill in host ports and the scheduler keep two Pods off
+	// the same one.
+	if !pod.Spec.HostNetwork {
+		return fmt.Errorf("the pod must set hostNetwork: true: its processes run in the host's network, and saying so is what reserves its ports")
+	}
 	for _, volume := range pod.Spec.Volumes {
 		if err := validateVolume(volume); err != nil {
 			return err
@@ -46,14 +56,6 @@ func validateContainer(container *corev1.Container, kind string) error {
 	}
 	if len(container.Command) == 0 {
 		return fmt.Errorf("%s %q has no command: there is no image entrypoint on a Native node, so the command is required", kind, container.Name)
-	}
-	for _, port := range container.Ports {
-		// Every Pod on the node shares the host's address, so a port is only
-		// reserved if the scheduler knows about it, and it only knows about
-		// host ports.
-		if port.HostPort != port.ContainerPort {
-			return fmt.Errorf("%s %q port %d must set hostPort: %d: pods on a Native node share the host address, and hostPort is what keeps two of them off the same port", kind, container.Name, port.ContainerPort, port.ContainerPort)
-		}
 	}
 	for name, probe := range map[string]*corev1.Probe{"startupProbe": container.StartupProbe, "livenessProbe": container.LivenessProbe, "readinessProbe": container.ReadinessProbe} {
 		if probe == nil {

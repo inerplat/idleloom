@@ -163,10 +163,12 @@ func shell(name, script string) corev1.Container {
 	return corev1.Container{Name: name, Image: ImageHost, Command: []string{"sh", "-c", script}}
 }
 
+var runtimeClass = RuntimeClassName
+
 func testPod(name string, policy corev1.RestartPolicy, containers ...corev1.Container) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{"app": name}},
-		Spec:       corev1.PodSpec{RestartPolicy: policy, Containers: containers},
+		Spec:       corev1.PodSpec{RestartPolicy: policy, Containers: containers, RuntimeClassName: &runtimeClass, HostNetwork: true},
 	}
 }
 
@@ -449,9 +451,14 @@ func TestUnsupportedPodsStayPendingWithTheReason(t *testing.T) {
 		change func(*corev1.Pod)
 		want   string
 	}{
-		"image":     {func(pod *corev1.Pod) { pod.Spec.Containers[0].Image = "nginx:1.27" }, `the image must be "host"`},
-		"command":   {func(pod *corev1.Pod) { pod.Spec.Containers[0].Command = nil }, "the command is required"},
-		"host port": {func(pod *corev1.Pod) { pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 8000}} }, "must set hostPort: 8000"},
+		"image":            {func(pod *corev1.Pod) { pod.Spec.Containers[0].Image = "nginx:1.27" }, `the image must be "host"`},
+		"command":          {func(pod *corev1.Pod) { pod.Spec.Containers[0].Command = nil }, "the command is required"},
+		"host network":     {func(pod *corev1.Pod) { pod.Spec.HostNetwork = false }, "must set hostNetwork: true"},
+		"no runtime class": {func(pod *corev1.Pod) { pod.Spec.RuntimeClassName = nil }, "does not set runtimeClassName: idleloom-native"},
+		"other runtime class": {func(pod *corev1.Pod) {
+			other := "gvisor"
+			pod.Spec.RuntimeClassName = &other
+		}, "does not set runtimeClassName: idleloom-native"},
 		"pvc": {func(pod *corev1.Pod) {
 			pod.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}}}
 		}, "persistentVolumeClaim"},
@@ -476,14 +483,6 @@ func TestUnsupportedPodsStayPendingWithTheReason(t *testing.T) {
 				t.Fatalf("an unsupported pod must not run anything: %v", err)
 			}
 		})
-	}
-}
-
-func TestHostPortEqualToContainerPortIsAccepted(t *testing.T) {
-	pod := testPod("ports", corev1.RestartPolicyAlways, shell("main", "true"))
-	pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: 8000, HostPort: 8000}}
-	if err := validatePod(pod); err != nil {
-		t.Fatal(err)
 	}
 }
 

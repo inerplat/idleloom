@@ -30,6 +30,9 @@ idlectl join "${IDLELOOM_HOST}" --pod-node
   ConfigMaps and Secrets that Pods bound to it reference
 - installs one more launchd service, which registers the Node and runs its
   Pods
+- installs the `idleloom-native` RuntimeClass, which places Pods on Native
+  nodes, and an admission policy that rejects Pods a Native node could not
+  run
 
 The join needs permission to approve certificate signing requests for the
 `kubernetes.io/kube-apiserver-client-kubelet` signer. The certificate's
@@ -53,13 +56,18 @@ kubectl get node "idleloom-${IDLELOOM_HOST}"
 | `apple.com/gpu` | 1 — informational; Pods share the GPU |
 | Address | the host's WireKube mesh address |
 
-The taint keeps Pods that expect a container off the Mac. A Pod opts in with a
-node selector and a toleration:
+The taint keeps Pods that expect a container off the Mac. A Pod opts in with
+two fields:
 
 ```yaml
-nodeSelector: { idleloom.io/runtime: native }
-tolerations: [{ key: idleloom.io/native, operator: Exists }]
+runtimeClassName: idleloom-native
+hostNetwork: true
 ```
+
+`runtimeClassName` is what places the Pod: the API server adds the node
+selector and the toleration from the RuntimeClass, so a manifest does not
+repeat them. `hostNetwork: true` states what is true on a Mac, where there is
+no network namespace to put the Pod in. See [Networking](#networking).
 
 When macOS reports memory pressure the Node's `MemoryPressure` condition turns
 true and the scheduler stops placing Pods on it until the pressure clears.
@@ -68,13 +76,15 @@ true and the scheduler stops placing Pods on it until the pressure clears.
 
 | Pod spec | On a Native node |
 | --- | --- |
+| `runtimeClassName` | must be `idleloom-native` |
+| `hostNetwork` | must be `true` |
 | `image` | must be `host`: the process uses what is installed on the Mac |
 | `command`, `args` | the process to run, with `$(VAR)` expanded. `command` is required because there is no image entrypoint |
 | `env`, `envFrom` | as usual, including `configMapKeyRef`, `secretKeyRef`, `fieldRef`, and `resourceFieldRef` |
 | `workingDir` | defaults to the Pod work directory; a relative path is relative to it |
 | `initContainers` | run in order; each must succeed before the containers start |
 | several `containers` | several processes sharing one Pod work directory |
-| `ports` | `hostPort` is required and must equal `containerPort` |
+| `ports` | each `containerPort` is a port on the Mac; one Pod per port on a node |
 | `resources.requests` | used by the scheduler |
 | `resources.limits.memory` | passed to the process as `IDLELOOM_MEMORY_LIMIT_BYTES`; not enforced |
 | probes | `httpGet`, `tcpSocket`, and `exec` for startup, liveness, and readiness |
@@ -115,9 +125,18 @@ it does not, an event on the Pod says where the volume is.
 
 ## Networking
 
-Every Pod on the node has the same IP: the host's mesh address. That is why
-`hostPort` is required — it is how the scheduler keeps two Pods off one port.
-A process binds `$(POD_IP)` or `0.0.0.0`.
+Every Pod on the node has the same IP: the host's mesh address. A process
+binds `$(POD_IP)` or `0.0.0.0`.
+
+Because the Pod declares `hostNetwork: true`, the API server treats every
+`containerPort` as a host port and the scheduler keeps two Pods that want the
+same port off the same Mac. Use a different port, or a different host, for a
+second copy. A Deployment that keeps its port across a rollout needs
+`strategy: { type: Recreate }`, since the old Pod holds the port until it is
+gone.
+
+A namespace that enforces the `baseline` Pod Security Standard forbids
+`hostNetwork`, so Native Pods cannot run there.
 
 An ordinary Service with a selector works. Its endpoints are the mesh address
 and the container port, so clients must run on nodes that are on the WireKube
@@ -168,12 +187,18 @@ kubectl exec deploy/hello-native -- sh -c 'echo $POD_WORKDIR'
 - **`kubectl port-forward`** works. `kubectl attach` does not.
 - The node's own log is `logs/node.log` in the Idleloom state directory.
 
-A Pod the node cannot run stays `Pending` with the reason
-`UnsupportedOnNativeNode` and a message naming the field. This includes an
-`image` other than `host`, a missing `command`, a port without a matching
-`hostPort`, `persistentVolumeClaim` and other volume types not listed above,
-gRPC probes, and sidecar init containers. DaemonSets that tolerate every taint
-show up this way; give them a `kubernetes.io/os: linux` node selector.
+A Pod the node cannot run is rejected when it is applied, with a message
+naming the problem: a missing `hostNetwork: true`, an `image` other than
+`host`, a missing `command`, `persistentVolumeClaim` and other volume types
+not listed above, gRPC probes, and sidecar init containers. The same check
+applies to the Pod template of a Deployment, StatefulSet, DaemonSet,
+ReplicaSet, or Job.
+
+A Pod that reaches the node anyway stays `Pending` with the reason
+`UnsupportedOnNativeNode` and the same message. That is also what happens to
+a Pod without `runtimeClassName: idleloom-native`: it was not written for this
+node. DaemonSets that tolerate every taint show up this way; give them a
+`kubernetes.io/os: linux` node selector.
 
 Not provided: ServiceAccount tokens (the projected token file is not written),
 memory limit enforcement, lifecycle hooks, and security contexts.

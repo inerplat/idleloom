@@ -55,6 +55,41 @@ func TestApplyProjectionIncludesRBACAndAdmissionWithoutDeployment(t *testing.T) 
 	}
 }
 
+func TestApplyPodNodeInstallsTheRuntimeClassAndPolicyOnly(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	var kinds []string
+	client.PrependReactor("patch", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		patchAction := action.(clienttesting.PatchActionImpl)
+		var object map[string]any
+		if err := json.Unmarshal(patchAction.GetPatch(), &object); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, object["kind"].(string)+"/"+object["metadata"].(map[string]any)["name"].(string))
+		return true, &unstructured.Unstructured{Object: object}, nil
+	})
+	if err := ApplyPodNode(context.Background(), client, false); err != nil {
+		t.Fatal(err)
+	}
+	// The node authenticates as a kubelet, so nothing here grants it
+	// anything: a role in this list would be a permission it does not need.
+	want := "RuntimeClass/idleloom-native,ValidatingAdmissionPolicy/idleloom-native-pods,ValidatingAdmissionPolicyBinding/idleloom-native-pods"
+	if got := strings.Join(kinds, ","); got != want {
+		t.Fatalf("pod node install = %s, want %s", got, want)
+	}
+}
+
+func TestDefaultInstallExcludesPodNodeManifests(t *testing.T) {
+	names, err := manifestNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if strings.Contains(name, "podnode") {
+			t.Fatalf("default install includes opt-in pod node manifest %s", name)
+		}
+	}
+}
+
 func TestApplyCatalogPublishesLockedModel(t *testing.T) {
 	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	models := map[string]map[string]any{}

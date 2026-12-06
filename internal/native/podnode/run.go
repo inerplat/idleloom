@@ -228,7 +228,13 @@ func (l libraryLogger) print(level string, values ...any) {
 	if strings.Contains(l.fields, "the object has been modified") {
 		return
 	}
-	l.logf("%s: %s%s", level, strings.TrimSpace(fmt.Sprintln(values...)), l.fields)
+	message := strings.TrimSpace(fmt.Sprintln(values...))
+	// The node removes a deleted Pod as soon as its processes exit, ahead
+	// of the library's own grace-period timer, which then has nothing to do.
+	if strings.Contains(message, "as told to forget") {
+		return
+	}
+	l.logf("%s: %s%s", level, message, l.fields)
 }
 
 func (l libraryLogger) Debug(...any)                   {}

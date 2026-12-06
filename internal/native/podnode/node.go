@@ -24,6 +24,11 @@ const (
 	// TaintNative keeps Pods that did not ask for a Native node off it. A
 	// Pod that expects a container would not run here.
 	TaintNative = "idleloom.io/native"
+	// RuntimeClassName is what a Pod sets to run on a Native node. The
+	// RuntimeClass of that name carries the node selector and toleration,
+	// so the API server places the Pod; a Pod without it that lands here
+	// anyway, such as a DaemonSet's, was not written for this node.
+	RuntimeClassName = "idleloom-native"
 	// ResourceGPU advertises the host's Metal GPU. Pods share it, so it is
 	// informational: a node has one, and a Pod may request it to say so.
 	ResourceGPU = corev1.ResourceName("apple.com/gpu")

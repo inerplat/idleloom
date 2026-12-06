@@ -372,6 +372,12 @@ func runJoin(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if *podNode {
+		_, _ = fmt.Fprintln(os.Stderr, "installing the Native pod RuntimeClass and admission policy")
+		if err := install.ApplyPodNode(ctx, dynamicClient, *forceConflicts); err != nil {
+			return err
+		}
+	}
 	if err := waitForNativeAPI(ctx, dynamicClient); err != nil {
 		return err
 	}

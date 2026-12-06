@@ -1,0 +1,88 @@
+# Rejects, when it is applied, a Pod or workload meant for a Native node that
+# asks for something the node cannot provide. Without this the Pod would be
+# created and then sit Pending with the same reason in its status.
+#
+# The node runs host processes: there is no image to pull, no network
+# namespace, and no way to attach a volume other than as a directory.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: idleloom-native-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs"]
+  variables:
+    # A Pod carries its spec directly; every workload kind matched above
+    # carries it in spec.template.
+    - name: pod
+      expression: >-
+        object.kind == 'Pod' ? object.spec : object.spec.template.spec
+    - name: native
+      expression: >-
+        has(variables.pod.runtimeClassName) &&
+        variables.pod.runtimeClassName == 'idleloom-native'
+    - name: containers
+      expression: >-
+        variables.pod.containers +
+        (has(variables.pod.initContainers) ? variables.pod.initContainers : [])
+  validations:
+    - expression: >-
+        !variables.native ||
+        (has(variables.pod.hostNetwork) && variables.pod.hostNetwork)
+      message: >-
+        a Native pod must set hostNetwork: true: its processes run in the
+        host's network, and saying so is what reserves its ports
+    - expression: >-
+        !variables.native || variables.containers.all(c, c.image == 'host')
+      message: >-
+        a Native pod runs host processes, so every container image must be
+        "host"
+    - expression: >-
+        !variables.native ||
+        variables.containers.all(c, has(c.command) && size(c.command) > 0)
+      message: >-
+        a Native pod has no image entrypoint, so every container needs a
+        command
+    - expression: >-
+        !variables.native || !has(variables.pod.volumes) ||
+        variables.pod.volumes.all(v, has(v.hostPath) || has(v.emptyDir) ||
+        has(v.configMap) || has(v.secret) || has(v.downwardAPI) ||
+        has(v.projected))
+      message: >-
+        a Native pod can use hostPath, emptyDir, configMap, secret,
+        downwardAPI, and projected volumes only
+    - expression: >-
+        !variables.native || !has(variables.pod.initContainers) ||
+        variables.pod.initContainers.all(c,
+        !has(c.restartPolicy) || c.restartPolicy != 'Always')
+      message: >-
+        a Native pod cannot run sidecar init containers (restartPolicy:
+        Always); move them to containers
+    - expression: >-
+        !variables.native || variables.containers.all(c,
+        (!has(c.startupProbe) || !has(c.startupProbe.grpc)) &&
+        (!has(c.livenessProbe) || !has(c.livenessProbe.grpc)) &&
+        (!has(c.readinessProbe) || !has(c.readinessProbe.grpc)))
+      message: >-
+        a Native pod's probes must use httpGet, tcpSocket, or exec
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: idleloom-native-pods
+spec:
+  policyName: idleloom-native-pods
+  validationActions: [Deny]

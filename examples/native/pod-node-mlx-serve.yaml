@@ -19,8 +19,8 @@ spec:
     metadata:
       labels: { app: lfm2-mlx }
     spec:
-      nodeSelector: { idleloom.io/runtime: native }
-      tolerations: [{ key: idleloom.io/native, operator: Exists }]
+      runtimeClassName: idleloom-native
+      hostNetwork: true
       automountServiceAccountToken: false
       initContainers:
         - name: fetch
@@ -44,7 +44,7 @@ spec:
             - $(POD_IP)
             - --port
             - "8000"
-          ports: [{ containerPort: 8000, hostPort: 8000 }]
+          ports: [{ containerPort: 8000 }]
           resources:
             requests: { memory: 18Gi }
           startupProbe:
